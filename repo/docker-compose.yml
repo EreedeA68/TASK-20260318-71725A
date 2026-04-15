@@ -1,0 +1,91 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Docker Compose stack for the Medical Operations Governance Platform
+#
+#   services:
+#     - postgres : PostgreSQL 15 database for the API
+#     - api      : FastAPI application (alembic migrate + uvicorn)
+#     - tests    : isolated pytest runner with coverage (in-memory SQLite)
+#
+# Usage:
+#   docker compose up --build api              # run the API + DB
+#   docker compose run --rm --build tests      # execute the full test suite
+#   ./run_tests.sh                             # convenience wrapper for tests
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: medops_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: medical_ops
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d medical_ops"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: medops_api:latest
+    container_name: medops_api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/medical_ops
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-please-change-in-prod-0123456789}
+      ALLOW_HTTP: "true"
+      ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:8000"
+      PASSWORD_RESET_DELIVER_INLINE: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads_data:/app/uploads
+      - backups_data:/app/backups
+    command: >
+      sh -c "
+        echo '[api] waiting for postgres...' &&
+        until nc -z postgres 5432; do sleep 1; done &&
+        echo '[api] running alembic migrations...' &&
+        alembic upgrade head &&
+        echo '[api] starting uvicorn on 0.0.0.0:8000...' &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000
+      "
+
+  # ── Test-runner service ──
+  #
+  # Runs pytest with coverage *inside* the container.  Tests use the in-memory
+  # SQLite configuration baked into tests/conftest.py, so this service does not
+  # depend on the postgres container.
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: medops_api:latest
+    container_name: medops_tests
+    environment:
+      DATABASE_URL: "sqlite://"
+      SECRET_KEY: "test-secret-key-for-ci-only-0123456789abcdef"
+      ALLOW_HTTP: "true"
+      PASSWORD_RESET_DELIVER_INLINE: "true"
+    working_dir: /app
+    command: >
+      sh -c "
+        pytest -v
+          --cov=app
+          --cov-report=term-missing
+          --cov-report=xml:/app/coverage.xml
+      "
+
+volumes:
+  postgres_data:
+  uploads_data:
+  backups_data:

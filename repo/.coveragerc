@@ -1,0 +1,14 @@
+[run]
+source = app
+omit =
+    app/__init__.py
+    app/*/init__.py
+
+[report]
+show_missing = true
+precision = 1
+fail_under = 90
+exclude_lines =
+    pragma: no cover
+    if __name__
+    pass
